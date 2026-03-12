@@ -30,7 +30,7 @@ const { pause: stopQRCheck, resume: startQRCheck } = useIntervalFn(async () => {
   if (!qrData.value)
     return
   try {
-    const res = await api.post('/api/qr/check', { code: qrData.value.code })
+    const res = await api.post('/api/qr/check', { code: qrData.value.code, platform: form.platform })
     if (res.data.ok) {
       const status = res.data.data.status
       if (status === 'OK') {
@@ -54,15 +54,21 @@ const { pause: stopQRCheck, resume: startQRCheck } = useIntervalFn(async () => {
           code: authCode,
           loginType: 'qr',
           name: props.editData ? (props.editData.name || accName) : accName,
-          platform: 'qq',
+          platform: form.platform,
         })
+      }
+      else if (status === 'CONFIRMED') {
+        const { nickname, uin } = res.data.data
+        if (!form.name.trim())
+          form.name = nickname || (uin ? String(uin) : '')
+        qrStatus.value = '扫码已确认，等待最终登录 code'
       }
       else if (status === 'Used') {
         qrStatus.value = '二维码已失效' // Consistent text
         stopQRCheck()
       }
       else if (status === 'Wait') {
-        qrStatus.value = '等待扫码'
+        qrStatus.value = form.platform === 'wx' ? '等待微信扫码' : '等待QQ扫码'
       }
       else {
         qrStatus.value = `错误: ${res.data.data.error}`
@@ -82,10 +88,10 @@ async function loadQRCode() {
   qrStatus.value = '正在获取二维码'
   errorMessage.value = ''
   try {
-    const res = await api.post('/api/qr/create')
+    const res = await api.post('/api/qr/create', { platform: form.platform })
     if (res.data.ok) {
       qrData.value = res.data.data
-      qrStatus.value = '请使用手机QQ扫码'
+      qrStatus.value = form.platform === 'wx' ? '请使用微信扫码' : '请使用手机QQ扫码'
       startQRCheck()
     }
     else {
@@ -108,12 +114,20 @@ function openQRCodeLoginUrl() {
     return
 
   const url = qrData.value.url
+
+  // WeChat QR code - just open in new tab
+  if (form.platform === 'wx') {
+    window.open(url, '_blank')
+    return
+  }
+
+  // QQ QR code - use deep link on mobile
   if (!isMobile.value) {
     window.open(url, '_blank')
     return
   }
 
-  // Mobile Deep Link logic
+  // Mobile Deep Link logic for QQ
   try {
     const b64 = btoa(decodeURIComponent(encodeURIComponent(url)))
     const qqDeepLink = `mqqapi://forward/url?url_prefix=${encodeURIComponent(b64)}&version=1&src_type=web`
@@ -275,9 +289,33 @@ watch(() => props.show, (newVal) => {
 
         <!-- QR Tab -->
         <div v-if="activeTab === 'qr'" class="flex flex-col items-center justify-center py-4 space-y-4">
+          <!-- Platform Selector -->
+          <div class="flex justify-center gap-6 mb-2">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                v-model="form.platform"
+                type="radio"
+                value="qq"
+                class="h-4 w-4 text-blue-600 focus:ring-blue-500"
+                @change="loadQRCode"
+              >
+              <span class="text-sm text-gray-700 dark:text-gray-300">QQ</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                v-model="form.platform"
+                type="radio"
+                value="wx"
+                class="h-4 w-4 text-blue-600 focus:ring-blue-500"
+                @change="loadQRCode"
+              >
+              <span class="text-sm text-gray-700 dark:text-gray-300">微信</span>
+            </label>
+          </div>
+
           <div class="w-full text-center">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              扫码默认使用QQ昵称
+              扫码默认使用{{ form.platform === 'wx' ? '微信' : 'QQ' }}昵称
             </p>
           </div>
 
@@ -296,7 +334,7 @@ watch(() => props.show, (newVal) => {
               刷新二维码
             </BaseButton>
             <BaseButton
-              v-if="qrData?.url"
+              v-if="qrData?.url && form.platform === 'qq'"
               variant="text"
               size="sm"
               class="text-blue-600 md:hidden"

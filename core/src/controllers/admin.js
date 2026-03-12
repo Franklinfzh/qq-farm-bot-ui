@@ -18,6 +18,7 @@ const { addOrUpdateAccount, deleteAccount } = store;
 const { findAccountByRef, normalizeAccountRef, resolveAccountId } = require('../services/account-resolver');
 const { createModuleLogger } = require('../services/logger');
 const { MiniProgramLoginSession } = require('../services/qrlogin');
+const { WeChatQRLoginSession } = require('../services/wechat-qrlogin');
 const { sendPushooMessage } = require('../services/push');
 const { getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { 
@@ -901,40 +902,106 @@ function startAdminServer(dataProvider) {
             const result = await MiniProgramLoginSession.requestLoginCode({ apiDomain: qrLogin.apiDomain });
             res.json({ ok: true, data: result });
         } catch (e) {
-            res.status(500).json({ ok: false, error: e.message });
+            const { platform = 'qq' } = req.body || {};
+
+            if (platform === 'wx') {
+                // WeChat QR code
+                console.log('[WeChat QR] Requesting QR code...');
+                const result = await WeChatQRLoginSession.requestQRCode();
+                console.log('[WeChat QR] QR code generated successfully');
+                res.json({ ok: true, data: result });
+            } else {
+                // QQ QR code (default)
+                const qrLogin = store.getQrLoginConfig ? store.getQrLoginConfig() : { apiDomain: 'q.qq.com' };
+                const result = await MiniProgramLoginSession.requestLoginCode({ apiDomain: qrLogin.apiDomain });
+                res.json({ ok: true, data: result });
+            }
         }
     });
 
     app.post('/api/qr/check', async (req, res) => {
-        const { code } = req.body || {};
+        const { code, platform = 'qq' } = req.body || {};
         if (!code) {
             return res.status(400).json({ ok: false, error: 'Missing code' });
         }
 
         try {
-            const qrLogin = store.getQrLoginConfig ? store.getQrLoginConfig() : { apiDomain: 'q.qq.com' };
-            const result = await MiniProgramLoginSession.queryStatus(code, { apiDomain: qrLogin.apiDomain });
+            if (platform === 'wx') {
+                // WeChat QR check
+                const result = await WeChatQRLoginSession.queryStatus(code);
 
-            if (result.status === 'OK') {
-                const ticket = result.ticket;
-                const uin = result.uin || '';
-                const nickname = result.nickname || ''; // 获取昵称
-                const appid = '1112386029'; // Farm appid
+                if (result.status === 'OK') {
+                    const wxId = result.userName || '';
+                    const nickname = result.nickName || '';
 
-                const authCode = await MiniProgramLoginSession.getAuthCode(ticket, appid, { apiDomain: qrLogin.apiDomain });
+                    // Get auth code using wxId
+                    const authCode = await WeChatQRLoginSession.getAuthCode(wxId);
 
-                let avatar = '';
-                if (uin) {
-                    avatar = `https://q1.qlogo.cn/g?b=qq&nk=${uin}&s=640`;
+                    // For WeChat, we use wxId as the uin (account identifier)
+                    // Avatar URL is different for WeChat
+                    let avatar = '';
+                    if (wxId) {
+                        // WeChat doesn't have a public avatar URL like QQ
+                        // Use a placeholder or empty
+                        avatar = '';
+                    }
+
+                    if (!authCode || String(authCode).trim().length < 8) {
+                        return res.json({
+                            ok: true,
+                            data: {
+                                status: 'CONFIRMED',
+                                code: '',
+                                uin: wxId,
+                                avatar,
+                                nickname,
+                            }
+                        });
+                    }
+
+                    res.json({
+                        ok: true,
+                        data: {
+                            status: 'OK',
+                            code: authCode,
+                            uin: wxId,
+                            avatar,
+                            nickname
+                        }
+                    });
+                } else if (result.status === 'Used') {
+                    res.json({ ok: true, data: { status: 'Used' } });
+                } else if (result.status === 'Wait') {
+                    res.json({ ok: true, data: { status: 'Wait' } });
+                } else {
+                    res.json({ ok: true, data: { status: 'Error', error: result.msg } });
                 }
-
-                res.json({ ok: true, data: { status: 'OK', code: authCode, uin, avatar, nickname } });
-            } else if (result.status === 'Used') {
-                res.json({ ok: true, data: { status: 'Used' } });
-            } else if (result.status === 'Wait') {
-                res.json({ ok: true, data: { status: 'Wait' } });
             } else {
-                res.json({ ok: true, data: { status: 'Error', error: result.msg } });
+                // QQ QR check (default)
+                const qrLogin = store.getQrLoginConfig ? store.getQrLoginConfig() : { apiDomain: 'q.qq.com' };
+                const result = await MiniProgramLoginSession.queryStatus(code, { apiDomain: qrLogin.apiDomain });
+
+                if (result.status === 'OK') {
+                    const ticket = result.ticket;
+                    const uin = result.uin || '';
+                    const nickname = result.nickname || ''; // 获取昵称
+                    const appid = '1112386029'; // Farm appid
+
+                    const authCode = await MiniProgramLoginSession.getAuthCode(ticket, appid, { apiDomain: qrLogin.apiDomain });
+
+                    let avatar = '';
+                    if (uin) {
+                        avatar = `https://q1.qlogo.cn/g?b=qq&nk=${uin}&s=640`;
+                    }
+
+                    res.json({ ok: true, data: { status: 'OK', code: authCode, uin, avatar, nickname } });
+                } else if (result.status === 'Used') {
+                    res.json({ ok: true, data: { status: 'Used' } });
+                } else if (result.status === 'Wait') {
+                    res.json({ ok: true, data: { status: 'Wait' } });
+                } else {
+                    res.json({ ok: true, data: { status: 'Error', error: result.msg } });
+                }
             }
         } catch (e) {
             res.status(500).json({ ok: false, error: e.message });
